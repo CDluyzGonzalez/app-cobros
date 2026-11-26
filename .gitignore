@@ -32,8 +32,10 @@ dist-ssr
 # Google Credentials & Secrets
 *.json
 !package.json
+!package-lock.json
 !tsconfig*.json
 !firebase.json
+!.oxlintrc.json
 
 # Credenciales y variables de entorno del servidor
 server/serviceAccountKey.json
