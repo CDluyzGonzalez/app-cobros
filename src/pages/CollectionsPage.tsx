@@ -4,7 +4,7 @@ import { Service } from '../types';
 import { CollectionGroupCard } from '../components/common/CollectionGroupCard';
 import { ClientCollectionGroup, groupServicesByContact } from '../utils/collections';
 import { getContactGroupKey } from '../utils/whatsapp';
-import { getDaysDiff } from '../utils/formatters';
+import { formatCOP, getDaysDiff } from '../utils/formatters';
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
 

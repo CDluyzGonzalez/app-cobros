@@ -5,9 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "build": "tsc -b --noEmit && vite build",
     "lint": "oxlint",
     "preview": "vite preview"
+  },
+  "engines": {
+    "node": ">=24.0.0 <25.0.0"
   },
   "dependencies": {
     "lucide-react": "^1.38.0",
