@@ -40,7 +40,13 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({ history }) => {
                 </div>
               </div>
               <span className="text-[10px] text-slate-400 whitespace-nowrap">
-                {new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {new Date(item.created_at).toLocaleString('es-CO', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
               </span>
             </div>
           ))

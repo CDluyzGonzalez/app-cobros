@@ -35,6 +35,9 @@ export function encryptSecret(plainText: string): string {
 
   const key = getDerivedAesKey();
   if (!key) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('DATA_ENCRYPTION_KEY es obligatoria en producción para cifrar secretos.');
+    }
     return value;
   }
 

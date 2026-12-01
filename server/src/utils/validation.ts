@@ -139,14 +139,33 @@ export const updateServiceSchema = z.object({
   pin_encrypted: z.string().trim().max(500).optional(),
   valor: z.coerce.number().min(0).max(100000000).optional(),
   fecha_proximo_pago: optionalIsoDate.optional(),
+  dia_ancla: z.coerce.number().int().min(1).max(31).optional(),
   estado: serviceStatusEnum.optional(),
   notas: z.string().trim().max(1000).optional(),
 });
 
 export const registerPaymentSchema = z.object({
   valor: z.coerce.number().min(0).max(100000000).optional(),
+  cycles: z.coerce.number().int().min(1).max(12).optional().default(1),
   metodo_pago: z.string().trim().max(100).optional(),
   comprobante_ref: z.string().trim().max(200).optional(),
+  idempotency_key: z.string().trim().min(8).max(128).optional(),
+});
+
+export const batchPaymentItemSchema = z.object({
+  servicio_id: z.string().trim().min(1, 'servicio_id requerido').max(128),
+  valor: z.coerce.number().min(0).max(100000000).optional(),
+  cycles: z.coerce.number().int().min(1).max(12).optional().default(1),
+});
+
+export const batchPaymentSchema = z.object({
+  items: z
+    .array(batchPaymentItemSchema)
+    .min(1, 'Debes enviar al menos un servicio a pagar')
+    .max(25, 'Máximo 25 servicios por pago agrupado'),
+  metodo_pago: z.string().trim().max(100).optional(),
+  comprobante_ref: z.string().trim().max(200).optional(),
+  idempotency_key: z.string().trim().min(8).max(128).optional(),
 });
 
 export const noRenewSchema = z.object({

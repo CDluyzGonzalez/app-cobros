@@ -26,27 +26,49 @@ export function getDaysDiff(dateStr: string): number {
 }
 
 /**
- * Regla del Día Ancla Fijo: avanza exactamente 1 mes calendario preservando el día ancla.
+ * Regla del Día Ancla Fijo: avanza exactamente N meses calendario preservando el día ancla.
  */
-export function getNextFixedMonthDate(currentScheduledDateStr: string, diaAncla?: number): string {
+export function advanceFixedMonthDate(
+  currentScheduledDateStr: string,
+  diaAncla?: number,
+  cycles: number = 1
+): string {
+  const safeCycles = Math.max(1, Math.min(24, Math.floor(Number(cycles) || 1)));
   const clean = (currentScheduledDateStr || getTodayIso()).split('T')[0];
   const parts = clean.split('-').map(Number);
   const year = parts[0] || new Date().getFullYear();
   const month = parts[1] || new Date().getMonth() + 1;
   const anchor = diaAncla || parts[2] || 1;
 
-  let nextYear = year;
-  let nextMonth = month + 1;
-  if (nextMonth > 12) {
-    nextMonth = 1;
-    nextYear += 1;
-  }
+  const totalMonths = year * 12 + (month - 1) + safeCycles;
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = (totalMonths % 12) + 1;
 
   const daysInNextMonth = new Date(Date.UTC(nextYear, nextMonth, 0)).getUTCDate();
   const safeAnchor = Math.max(1, Math.min(31, anchor));
   const adjustedDay = Math.min(safeAnchor, daysInNextMonth);
 
   return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(adjustedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Regla del Día Ancla Fijo: avanza exactamente 1 mes calendario preservando el día ancla.
+ */
+export function getNextFixedMonthDate(currentScheduledDateStr: string, diaAncla?: number): string {
+  return advanceFixedMonthDate(currentScheduledDateStr, diaAncla, 1);
+}
+
+/**
+ * Calcula cuántos ciclos mensuales se requieren para que la fecha resultante sea posterior a hoy.
+ */
+export function getCyclesToCatchUp(currentScheduledDateStr: string, diaAncla?: number, todayIso: string = getTodayIso()): number {
+  for (let c = 1; c <= 12; c++) {
+    const nextDate = advanceFixedMonthDate(currentScheduledDateStr, diaAncla, c);
+    if (nextDate > todayIso) {
+      return c;
+    }
+  }
+  return 1;
 }
 
 export function isSamePlatform(platA: string, platB: string): boolean {

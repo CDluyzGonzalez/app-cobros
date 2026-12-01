@@ -21,6 +21,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
   const [isClientModalOpen, setIsClientModalOpen] = useState(false);
   const [isServiceModalOpen, setIsServiceModalOpen] = useState(false);
   const [isCustomPlatform, setIsCustomPlatform] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // Form states
   const [clientForm, setClientForm] = useState({ id: '', nombre: '', telefono: '', correo: '', notas: '' });
@@ -135,12 +136,16 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
 
   const handleSaveClient = async (e: React.SyntheticEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await api.saveClient(clientForm, user?.nombre);
       setIsClientModalOpen(false);
       onRefresh();
-    } catch (err: any) {
-      alert(err.message);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error guardando cliente.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -152,9 +157,9 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
         cliente_id: srv.cliente_id,
         plataforma: srv.plataforma,
         perfil: srv.perfil,
-        pin: srv.pin || srv.pin_encrypted || '',
+        pin: srv.pin || '',
         valor: srv.valor.toString(),
-        fecha_proximo_pago: (srv.fecha_proximo_pago || '').split('T')[0] || new Date().toISOString().split('T')[0],
+        fecha_proximo_pago: (srv.fecha_proximo_pago || '').split('T')[0] || getTodayIso(),
         cuenta_id: srv.cuenta_id || '',
         correo_cuenta: srv.correo_cuenta || '',
         notas: srv.notas || '',
@@ -171,7 +176,7 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
         perfil: '',
         pin: '',
         valor: '20000',
-        fecha_proximo_pago: new Date().toISOString().split('T')[0],
+        fecha_proximo_pago: getTodayIso(),
         cuenta_id: firstAcc ? firstAcc.id : '',
         correo_cuenta: firstAcc ? firstAcc.correo_cuenta : '',
         notas: '',
@@ -182,6 +187,8 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
 
   const handleSaveService = async (e: React.SyntheticEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
       await api.saveService(
         {
@@ -192,18 +199,24 @@ export const ClientsPage: React.FC<ClientsPageProps> = ({ clients, services, acc
       );
       setIsServiceModalOpen(false);
       onRefresh();
-    } catch (err: any) {
-      alert(err.message);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error guardando servicio.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleDeleteService = async (service: Service) => {
+    if (submitting) return;
     if (!confirm(`¿Eliminar el servicio ${service.plataforma && service.plataforma !== 'N/A' ? service.plataforma : 'seleccionado'} de ${service.cliente_nombre}?`)) return;
+    setSubmitting(true);
     try {
       await api.deleteService(service.id);
       onRefresh();
-    } catch (err: any) {
-      alert(err.message);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error eliminando servicio.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

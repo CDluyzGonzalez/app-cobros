@@ -8,19 +8,19 @@ import {
   ArrowUpRight,
   ShieldAlert,
   DollarSign,
-  UserX,
 } from 'lucide-react';
 import { DashboardData, Service } from '../types';
-import { StatusBadge } from '../components/common/StatusBadge';
-import { WhatsAppButton } from '../components/common/WhatsAppButton';
-import { getContactGroupKey } from '../utils/whatsapp';
-import { formatCOP, getDaysDiff } from '../utils/formatters';
+import { CollectionGroupCard } from '../components/common/CollectionGroupCard';
+import { groupServicesByContact } from '../utils/collections';
+import { formatCOP } from '../utils/formatters';
 import { NavTab } from '../components/mobile/BottomNav';
 
 interface DashboardPageProps {
   data: DashboardData | null;
   services?: Service[];
   loading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onNavigate: (tab: NavTab) => void;
   onOpenPaymentModal: (service: Service, servicesGroup?: Service[]) => void;
   onCancelService: (service: Service, servicesGroup?: Service[]) => void;
@@ -31,6 +31,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   data,
   services,
   loading,
+  error,
+  onRetry,
   onNavigate,
   onOpenPaymentModal,
   onCancelService,
@@ -41,50 +43,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     return data.pendientesHoyYAtrasados || [...(data.cobros.vencidos || []), ...(data.cobros.hoy || [])];
   }, [data]);
 
-  const groupedPendientes = useMemo(() => {
-    const groupsMap = new Map<string, {
-      key: string;
-      cliente_id?: string;
-      cliente_nombre: string;
-      cliente_telefono: string;
-      services: Service[];
-      totalValor: number;
-      minDiff: number;
-      earliestDate: string;
-      primaryStatus: Service['estado'];
-    }>();
+  const groupedPendientes = useMemo(() => groupServicesByContact(listaPendientes), [listaPendientes]);
 
-    for (const s of listaPendientes) {
-      const key = getContactGroupKey(s.cliente_id, s.cliente_telefono, s.cliente_nombre);
-      const sDiff = getDaysDiff(s.fecha_proximo_pago);
-      const existing = groupsMap.get(key);
+  if (error && !data) {
+    return (
+      <div className="flex items-center justify-center min-h-[50vh]">
+        <div className="max-w-sm w-full p-6 bg-slate-900 border border-rose-800/70 rounded-2xl text-center space-y-3">
+          <ShieldAlert className="w-8 h-8 text-rose-400 mx-auto" />
+          <h3 className="text-sm font-bold text-white">No se pudieron cargar los datos</h3>
+          <p className="text-xs text-slate-400">{error}</p>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold transition-colors"
+            >
+              Reintentar
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
-      if (existing) {
-        existing.services.push(s);
-        existing.totalValor += Number(s.valor) || 0;
-        if (sDiff < existing.minDiff) {
-          existing.minDiff = sDiff;
-          existing.earliestDate = s.fecha_proximo_pago;
-        }
-      } else {
-        groupsMap.set(key, {
-          key,
-          cliente_id: s.cliente_id,
-          cliente_telefono: s.cliente_telefono,
-          cliente_nombre: s.cliente_nombre,
-          services: [s],
-          totalValor: Number(s.valor) || 0,
-          minDiff: sDiff,
-          earliestDate: s.fecha_proximo_pago,
-          primaryStatus: s.estado,
-        });
-      }
-    }
-
-    return Array.from(groupsMap.values());
-  }, [listaPendientes]);
-
-  if (loading || !data) {
+  if (loading && !data) {
     return (
       <div className="flex items-center justify-center min-h-[50vh]">
         <div className="flex flex-col items-center gap-3">
@@ -93,6 +75,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
     );
+  }
+
+  if (!data) {
+    return null;
   }
 
   const { metrics } = data;
@@ -216,138 +202,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {groupedPendientes.slice(0, 8).map((group) => {
-              const hasMultiple = group.services.length > 1;
-              const diff = group.minDiff;
-
-              return (
-                <div
-                  key={group.key}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-slate-700 rounded-3xl flex flex-col justify-between gap-3.5 transition-all shadow-md"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h4 className="text-sm font-bold text-white truncate">{group.cliente_nombre}</h4>
-                        {hasMultiple && (
-                          <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/80 border border-emerald-800/60 px-2 py-0.5 rounded-full">
-                            {group.services.length} plataformas
-                          </span>
-                        )}
-                      </div>
-
-                      {!hasMultiple && (
-                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          <span className="text-xs font-semibold text-emerald-400">{group.services[0].plataforma}</span>
-                          {group.services[0].perfil && (
-                            <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded-md">
-                              Perfil: {group.services[0].perfil}
-                            </span>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="mt-2 space-y-0.5 text-xs text-slate-400">
-                        <p>
-                          Vence:{' '}
-                          <span className="font-semibold text-slate-200">
-                            {group.earliestDate ? group.earliestDate.split('T')[0] : 'N/A'}
-                          </span>
-                        </p>
-                        {diff < 0 && (
-                          <p className="text-[11px] text-rose-400 font-semibold">
-                            ⚠️ Vencido hace {Math.abs(diff)} día{Math.abs(diff) > 1 ? 's' : ''}
-                          </p>
-                        )}
-                        {diff === 0 && (
-                          <p className="text-[11px] text-amber-400 font-semibold">
-                            🔔 Vence hoy
-                          </p>
-                        )}
-                        {diff > 0 && diff <= 5 && (
-                          <p className="text-[11px] text-cyan-400 font-medium">
-                            ⏳ Vence en {diff} día{diff > 1 ? 's' : ''}
-                          </p>
-                        )}
-                        {group.cliente_telefono && (
-                          <p className="text-[11px] text-slate-400">📱 {group.cliente_telefono}</p>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold text-white">{formatCOP(group.totalValor)}</p>
-                      <div className="mt-1">
-                        <StatusBadge status={group.primaryStatus} size="sm" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {hasMultiple && (
-                    <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
-                      {group.services.map((srv) => (
-                        <div
-                          key={srv.id}
-                          className="flex items-center justify-between text-xs py-1 px-2.5 bg-slate-950/60 rounded-xl border border-slate-800/60"
-                        >
-                          <div className="flex items-center gap-1.5 truncate">
-                            <span className="font-semibold text-emerald-400">{srv.plataforma}</span>
-                            {srv.perfil && (
-                              <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded-md truncate">
-                                Perfil: {srv.perfil}
-                              </span>
-                            )}
-                          </div>
-                          <span className="font-bold text-white text-xs shrink-0">
-                            {formatCOP(srv.valor)}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="pt-2 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    <WhatsAppButton
-                      nombre={group.cliente_nombre}
-                      plataforma={group.services.map((s) => s.plataforma).join(', ')}
-                      fecha={group.earliestDate}
-                      valor={group.totalValor}
-                      telefono={group.cliente_telefono}
-                      clienteId={group.cliente_id}
-                      allServices={services || listaPendientes}
-                      clientServices={group.services}
-                      type={diff < 0 ? 'reminder' : 'collection'}
-                      className="w-full py-2.5"
-                    />
-
-                    <button
-                      onClick={() => onWait24hService && onWait24hService(group.services[0], group.services)}
-                      style={{ backgroundColor: '#b996d2' }}
-                      className="w-full py-2.5 px-2 text-slate-950 hover:brightness-105 active:brightness-95 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer"
-                      title="Cliente confirmó intención de pago, poner en espera 24h"
-                    >
-                      <Clock className="w-3.5 h-3.5" /> Recordar 24h
-                    </button>
-
-                    <button
-                      onClick={() => onOpenPaymentModal(group.services[0], group.services)}
-                      style={{ backgroundColor: '#6bb6e8' }}
-                      className="w-full py-2.5 px-2 text-slate-950 hover:brightness-105 active:brightness-95 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer"
-                    >
-                      <DollarSign className="w-3.5 h-3.5" /> Registrar Pago
-                    </button>
-
-                    <button
-                      onClick={() => onCancelService(group.services[0], group.services)}
-                      style={{ backgroundColor: '#6a0101' }}
-                      className="w-full py-2.5 px-2 text-white hover:brightness-125 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer"
-                    >
-                      <UserX className="w-3.5 h-3.5" /> No renueva
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
+            {groupedPendientes.slice(0, 8).map((group) => (
+              <CollectionGroupCard
+                key={group.key}
+                group={group}
+                allServices={services || listaPendientes}
+                onWait24h={() => onWait24hService && onWait24hService(group.services[0], group.services)}
+                onOpenPayment={() => onOpenPaymentModal(group.services[0], group.services)}
+                onNoRenew={() => onCancelService(group.services[0], group.services)}
+              />
+            ))}
           </div>
         )}
       </div>

@@ -9,7 +9,7 @@ import {
   requireCronOrAdmin,
 } from '../middleware/auth.js';
 import { DatabaseService } from '../services/database.js';
-import { getColombiaTimeParts, getTodayColombiaIso } from '../utils/dates.js';
+import { getColombiaTimeParts, getTodayColombiaIso, safeGetDaysDifference } from '../utils/dates.js';
 import { parseBody, pushSubscribeSchema, pushTestSchema } from '../utils/validation.js';
 
 export const notificationsRouter = Router();
@@ -43,27 +43,46 @@ function isExpiredOrMismatch(err: unknown): boolean {
 }
 
 /**
- * Ejecuta las transiciones automáticas 24h / 36h sin cancelar nunca automáticamente.
+ * Ejecuta las transiciones automáticas:
+ * - ACTIVO -> VENCIDO cuando fecha_proximo_pago < hoy (Colombia)
+ * - EN_ESPERA / PAGO_PENDIENTE -> RECORDATORIO_ENVIADO (24h) -> CANCELACION_PENDIENTE (36h)
+ * Nunca cancela automáticamente.
  */
-async function runAutoStatusTransitions(nowMs: number = Date.now()): Promise<{ movedToReminder: number; movedToCancelPending: number }> {
+async function runAutoStatusTransitions(
+  nowMs: number = Date.now()
+): Promise<{ movedToOverdue: number; movedToReminder: number; movedToCancelPending: number }> {
   const servicesSnap = await db
     .collection('servicios')
-    .where('estado', 'in', ['EN_ESPERA', 'PAGO_PENDIENTE', 'RECORDATORIO_ENVIADO'])
+    .where('estado', 'in', ['ACTIVO', 'EN_ESPERA', 'PAGO_PENDIENTE', 'RECORDATORIO_ENVIADO'])
     .get();
 
   if (servicesSnap.empty) {
-    return { movedToReminder: 0, movedToCancelPending: 0 };
+    return { movedToOverdue: 0, movedToReminder: 0, movedToCancelPending: 0 };
   }
 
   const nowIso = new Date(nowMs).toISOString();
+  const todayStr = getTodayColombiaIso(new Date(nowMs));
   const operations: Array<{
     ref: FirebaseFirestore.DocumentReference;
-    nextStatus: 'RECORDATORIO_ENVIADO' | 'CANCELACION_PENDIENTE';
+    nextStatus: 'VENCIDO' | 'RECORDATORIO_ENVIADO' | 'CANCELACION_PENDIENTE';
     description: string;
   }> = [];
 
   for (const doc of servicesSnap.docs) {
     const data = doc.data();
+
+    if (data.estado === 'ACTIVO') {
+      const diff = safeGetDaysDifference(data.fecha_proximo_pago, todayStr);
+      if (diff !== null && diff < 0) {
+        operations.push({
+          ref: doc.ref,
+          nextStatus: 'VENCIDO',
+          description: `Transición automática por vencimiento (${data.fecha_proximo_pago})`,
+        });
+      }
+      continue;
+    }
+
     const refTimeStr = data.fecha_cambio_estado || data.updated_at;
     if (!refTimeStr) continue;
 
@@ -95,6 +114,7 @@ async function runAutoStatusTransitions(nowMs: number = Date.now()): Promise<{ m
     }
   }
 
+  let movedToOverdue = 0;
   let movedToReminder = 0;
   let movedToCancelPending = 0;
 
@@ -118,13 +138,14 @@ async function runAutoStatusTransitions(nowMs: number = Date.now()): Promise<{ m
         created_at: nowIso,
       });
 
-      if (op.nextStatus === 'RECORDATORIO_ENVIADO') movedToReminder++;
+      if (op.nextStatus === 'VENCIDO') movedToOverdue++;
+      else if (op.nextStatus === 'RECORDATORIO_ENVIADO') movedToReminder++;
       else movedToCancelPending++;
     }
     await batch.commit();
   }
 
-  return { movedToReminder, movedToCancelPending };
+  return { movedToOverdue, movedToReminder, movedToCancelPending };
 }
 
 /**
@@ -234,7 +255,11 @@ notificationsRouter.post('/send-daily', requireAuth, requireAdmin, async (_req: 
     const services = await DatabaseService.getEnrichedServices();
 
     const cobrosHoy = services.filter((s) => s.fecha_proximo_pago === todayStr && s.estado !== 'CANCELADO');
-    const cobrosVencidos = services.filter((s) => s.fecha_proximo_pago < todayStr && s.estado !== 'CANCELADO');
+    const cobrosVencidos = services.filter((s) => {
+      if (s.estado === 'CANCELADO') return false;
+      const diff = safeGetDaysDifference(s.fecha_proximo_pago, todayStr);
+      return diff !== null && diff < 0;
+    });
     const totalPendientes = cobrosHoy.length + cobrosVencidos.length;
 
     const valorTotal = [...cobrosHoy, ...cobrosVencidos].reduce((acc, s) => acc + (s.valor || 0), 0);
@@ -336,7 +361,11 @@ notificationsRouter.post('/cron-check', requireCronOrAdmin, async (_req: Authent
 
     const services = await DatabaseService.getEnrichedServices();
     const cobrosHoy = services.filter((s) => s.fecha_proximo_pago === todayKey && s.estado !== 'CANCELADO');
-    const cobrosVencidos = services.filter((s) => s.fecha_proximo_pago < todayKey && s.estado !== 'CANCELADO');
+    const cobrosVencidos = services.filter((s) => {
+      if (s.estado === 'CANCELADO') return false;
+      const diff = safeGetDaysDifference(s.fecha_proximo_pago, todayKey);
+      return diff !== null && diff < 0;
+    });
     const totalPendientes = cobrosHoy.length + cobrosVencidos.length;
 
     if (totalPendientes === 0) {

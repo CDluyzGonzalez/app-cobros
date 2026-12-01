@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Settings,
   Bell,
@@ -89,19 +89,36 @@ export const SettingsPage: React.FC = () => {
   };
 
   const [countdown, setCountdown] = useState<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleSendRemoteTest = async (delaySeconds = 0) => {
     try {
+      if (countdownTimerRef.current !== null) {
+        window.clearInterval(countdownTimerRef.current);
+        countdownTimerRef.current = null;
+      }
+
       if (delaySeconds > 0) {
         setPushStatus(`⏳ Servidor esperando ${delaySeconds}s en la nube... ¡BLOQUEA TU IPHONE AHORA!`);
         setCountdown(delaySeconds);
         let count = delaySeconds;
-        const timer = setInterval(() => {
+        countdownTimerRef.current = window.setInterval(() => {
           count--;
           if (count > 0) {
             setCountdown(count);
           } else {
-            clearInterval(timer);
+            if (countdownTimerRef.current !== null) {
+              window.clearInterval(countdownTimerRef.current);
+              countdownTimerRef.current = null;
+            }
             setCountdown(null);
             setPushStatus('📡 Señal enviada por Google Cloud a Apple. Debe sonar y encender la pantalla en breve.');
           }
@@ -114,8 +131,8 @@ export const SettingsPage: React.FC = () => {
       if (!delaySeconds) {
         setPushStatus(res.message || 'Alerta remota enviada.');
       }
-    } catch (err: any) {
-      setPushStatus('Error enviando prueba remota: ' + err.message);
+    } catch (err) {
+      setPushStatus('Error enviando prueba remota: ' + (err instanceof Error ? err.message : 'Error desconocido'));
       setCountdown(null);
     }
   };

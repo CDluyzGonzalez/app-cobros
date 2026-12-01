@@ -91,6 +91,43 @@ export const api = {
   getCollections: (tab: 'todos' | 'hoy' | 'por_vencer' | 'vencidos' | 'en_espera' | 'cancelacion' = 'todos') =>
     request<{ success: boolean; count: number; services: Service[] }>(`/collections?tab=${tab}`),
 
+  registerBatchPayment: (payload: {
+    items: Array<{ servicio_id: string; valor?: number; cycles?: number }>;
+    metodo_pago?: string;
+    comprobante_ref?: string;
+    idempotency_key?: string;
+  }) =>
+    request<{
+      success: boolean;
+      idempotent_replay?: boolean;
+      message: string;
+      total_valor: number;
+      fecha_proximo_pago: string;
+      results: Array<{
+        servicio_id: string;
+        plataforma: string;
+        fecha_ciclo_anterior: string;
+        fecha_proximo_pago: string;
+        cycles: number;
+        estado_resultante: 'ACTIVO' | 'VENCIDO';
+        still_overdue: boolean;
+      }>;
+    }>('/services/batch-pay', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPayments: (params?: { cliente_id?: string; servicio_id?: string; limit?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.cliente_id) query.set('cliente_id', params.cliente_id);
+    if (params?.servicio_id) query.set('servicio_id', params.servicio_id);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const qs = query.toString();
+    return request<{ success: boolean; count: number; payments: Record<string, unknown>[] }>(
+      `/payments${qs ? `?${qs}` : ''}`
+    );
+  },
+
   registerPayment: (
     serviceIdOrPayment: string | { servicio_id: string; valor?: number; metodo_pago?: string; comprobante_ref?: string },
     paymentOrUser?: Record<string, unknown> | ActorRef,

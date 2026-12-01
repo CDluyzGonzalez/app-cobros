@@ -1,6 +1,6 @@
 import { db } from '../config/firebase.js';
 import { decryptSecret } from '../utils/crypto.js';
-import { getDaysDifference, getTodayColombiaIso, isSamePlatform } from '../utils/dates.js';
+import { getTodayColombiaIso, isSamePlatform, safeGetDaysDifference } from '../utils/dates.js';
 import { Account, Client, HistoryItem, PlatformPayment, ServiceDTO, ServiceEntity, User } from '../types/index.js';
 
 function mapClientsSnapshot(snapshot: FirebaseFirestore.QuerySnapshot): Client[] {
@@ -71,10 +71,10 @@ function buildEnrichedServices(
     const account = accountsMap.get(data.cuenta_id);
     const decryptedPin = decryptSecret(data.pin_encrypted || data.pin || '');
 
+    const { pin_encrypted: _ignoredPinEnc, ...restData } = data;
     return {
-      ...data,
+      ...restData,
       pin: decryptedPin,
-      pin_encrypted: decryptedPin,
       cliente_nombre: client ? client.nombre : 'Cliente Desconocido',
       cliente_telefono: client ? client.telefono : '',
       cliente_correo: client ? client.correo : '',
@@ -90,17 +90,20 @@ export function computeDashboardData(services: ServiceDTO[], platformPayments: P
   const pendientesHoyYAtrasados = services
     .filter((srv) => {
       if (srv.estado === 'CANCELADO') return false;
-      return getDaysDifference(srv.fecha_proximo_pago, todayStr) <= 0;
+      const diff = safeGetDaysDifference(srv.fecha_proximo_pago, todayStr);
+      return diff !== null && diff <= 0;
     })
-    .sort((a, b) => a.fecha_proximo_pago.localeCompare(b.fecha_proximo_pago));
+    .sort((a, b) => (a.fecha_proximo_pago || '').localeCompare(b.fecha_proximo_pago || ''));
 
   const cobrosHoy = services.filter(
     (srv) => srv.fecha_proximo_pago === todayStr && srv.estado !== 'CANCELADO'
   );
 
-  const cobrosVencidos = services.filter(
-    (srv) => srv.estado !== 'CANCELADO' && getDaysDifference(srv.fecha_proximo_pago, todayStr) < 0
-  );
+  const cobrosVencidos = services.filter((srv) => {
+    if (srv.estado === 'CANCELADO') return false;
+    const diff = safeGetDaysDifference(srv.fecha_proximo_pago, todayStr);
+    return diff !== null && diff < 0;
+  });
 
   const activeServices = services.filter((s) => s.estado !== 'CANCELADO');
   const totalIngresosEsperados = activeServices.reduce((acc, s) => acc + (Number(s.valor) || 0), 0);

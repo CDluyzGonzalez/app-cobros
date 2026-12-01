@@ -45,6 +45,16 @@ function MainApp() {
   const [selectedServiceForPayment, setSelectedServiceForPayment] = useState<Service | null>(null);
   const [selectedServicesGroupForPayment, setSelectedServicesGroupForPayment] = useState<Service[] | undefined>(undefined);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  }, []);
 
   const applyAppData = useCallback((data: AppData) => {
     setDashboardData(data.dashboard);
@@ -53,6 +63,7 @@ function MainApp() {
     setAccounts(data.accounts);
     setPlatformPayments(data.platformPayments);
     setHistory(data.history);
+    setLoadError(null);
   }, []);
 
   const userEmail = user?.email;
@@ -60,11 +71,14 @@ function MainApp() {
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await fetchAppData(userEmail);
       applyAppData(data);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error cargando datos de la aplicación.';
       console.error('Error cargando datos:', err);
+      setLoadError(msg);
     } finally {
       setLoading(false);
     }
@@ -80,7 +94,10 @@ function MainApp() {
         applyAppData(data);
       })
       .catch((err) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Error cargando datos de la aplicación.';
         console.error('Error cargando datos:', err);
+        setLoadError(msg);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -123,43 +140,79 @@ function MainApp() {
     setIsPaymentModalOpen(true);
   };
 
-  const handlePaymentSuccess = () => {
+  const handlePaymentSuccess = (_nextDate: string, summaryMessage?: string) => {
+    if (summaryMessage) {
+      showToast(`✅ Pago guardado — ${summaryMessage}`);
+    }
     loadData();
   };
 
   const handleCancelService = async (service: Service, servicesGroup?: Service[]) => {
+    if (actionBusy) return;
     const list = servicesGroup && servicesGroup.length > 0 ? servicesGroup : [service];
     const names = list.map((s) => s.plataforma).join(', ');
     if (!confirm(`¿Marcar como no renovado el servicio (${names}) de ${service.cliente_nombre}?`)) return;
-    for (const s of list) {
-      await api.changeStatus(s.id, 'CANCELADO', 'Cliente no renueva el servicio.', user?.nombre);
+    setActionBusy(true);
+    try {
+      if (user?.email === 'demo@appcobros.com') {
+        showToast('Modo demo: cancelación simulada.');
+        loadData();
+        return;
+      }
+      for (const s of list) {
+        await api.noRenewService(s.id, 'Cliente no renueva el servicio.', user?.nombre);
+      }
+      showToast(`Servicio(s) marcados como No Renueva.`);
+      loadData();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error al cancelar servicio.');
+    } finally {
+      setActionBusy(false);
     }
-    loadData();
   };
 
   const handleWait24hService = async (service: Service, servicesGroup?: Service[]) => {
+    if (actionBusy) return;
     const list = servicesGroup && servicesGroup.length > 0 ? servicesGroup : [service];
-    if (user?.email === 'demo@appcobros.com') {
-      list.forEach((s) => {
-        s.estado = 'EN_ESPERA';
-      });
+    setActionBusy(true);
+    try {
+      if (user?.email === 'demo@appcobros.com') {
+        showToast('Modo demo: puesto en espera (24h).');
+        loadData();
+        return;
+      }
+      for (const s of list) {
+        await api.wait24hService(s.id, user?.nombre);
+      }
+      showToast(`Servicio(s) puestos en espera (Recordar 24h).`);
       loadData();
-      return;
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Error al poner el servicio en espera.');
+    } finally {
+      setActionBusy(false);
     }
-    for (const s of list) {
-      await api.wait24hService(s.id, user?.nombre);
-    }
-    loadData();
   };
+
+  const pendingCollectionsBadge =
+    dashboardData?.metrics.pendientesHoyCount ??
+    dashboardData?.pendientesHoyYAtrasados?.length ??
+    (dashboardData?.cobros.hoy.length || 0) + (dashboardData?.cobros.vencidos.length || 0);
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col md:flex-row text-slate-100">
+      {/* Toast de confirmación no bloqueante */}
+      {toastMessage && (
+        <div className="fixed bottom-20 md:bottom-6 right-4 z-50 max-w-md px-4 py-3 bg-emerald-950/95 border border-emerald-700/80 text-emerald-100 rounded-2xl shadow-2xl text-xs font-medium animate-fade-in">
+          {toastMessage}
+        </div>
+      )}
+
       {/* Desktop Sidebar */}
       <Sidebar
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
         badgeCounts={{
-          collections: (dashboardData?.cobros.hoy.length || 0) + (dashboardData?.cobros.vencidos.length || 0),
+          collections: pendingCollectionsBadge,
           pendingCancels: dashboardData?.metrics.pendingCancelCount || 0,
         }}
       />
@@ -223,6 +276,8 @@ function MainApp() {
               data={dashboardData}
               services={services}
               loading={loading}
+              error={loadError}
+              onRetry={loadData}
               onNavigate={setCurrentTab}
               onOpenPaymentModal={handleOpenPaymentModal}
               onCancelService={handleCancelService}
@@ -285,7 +340,7 @@ function MainApp() {
         currentTab={currentTab}
         onSelectTab={setCurrentTab}
         badgeCounts={{
-          collections: (dashboardData?.cobros.hoy.length || 0) + (dashboardData?.cobros.vencidos.length || 0),
+          collections: pendingCollectionsBadge,
           pendingCancels: dashboardData?.metrics.pendingCancelCount || 0,
         }}
       />
@@ -293,7 +348,7 @@ function MainApp() {
       {/* Modal de Pago Global (Día Ancla Fijo) */}
       {selectedServiceForPayment && (
         <PaymentModal
-          key={selectedServiceForPayment.id}
+          key={`${selectedServiceForPayment.id}_${(selectedServicesGroupForPayment || []).map((s) => s.id).join('_')}`}
           service={selectedServiceForPayment}
           servicesGroup={selectedServicesGroupForPayment}
           isOpen={isPaymentModalOpen}

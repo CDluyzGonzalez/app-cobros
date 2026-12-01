@@ -74,24 +74,32 @@ export function parseDateIso(dateStr: string): Date {
 
 /**
  * REGLA DEL DÍA ANCLA FIJO:
- * Avanza exactamente 1 mes respetando el día del mes original.
+ * Avanza exactamente N meses calendario (por defecto 1) respetando el día del mes original.
  * Si el día no existe (ej: 31 de abril), lo ajusta al último día válido de ese mes (30 de abril).
  */
-export function getNextFixedMonthDate(currentScheduledDateStr: string, diaAncla: number): string {
+export function advanceFixedMonthDate(
+  currentScheduledDateStr: string,
+  diaAncla: number,
+  cycles: number = 1
+): string {
+  const safeCycles = Math.max(1, Math.min(24, Math.floor(Number(cycles) || 1)));
   const { year, month } = parseIsoParts(currentScheduledDateStr);
-  let nextYear = year;
-  let nextMonth = month + 1; // 1..12
-
-  if (nextMonth > 12) {
-    nextMonth = 1;
-    nextYear += 1;
-  }
+  const totalMonths = (year * 12 + (month - 1)) + safeCycles;
+  const nextYear = Math.floor(totalMonths / 12);
+  const nextMonth = (totalMonths % 12) + 1; // 1..12
 
   const daysInNextMonth = new Date(Date.UTC(nextYear, nextMonth, 0)).getUTCDate();
   const safeAnchor = Math.max(1, Math.min(31, Number(diaAncla) || 1));
   const adjustedDay = Math.min(safeAnchor, daysInNextMonth);
 
   return `${nextYear}-${String(nextMonth).padStart(2, '0')}-${String(adjustedDay).padStart(2, '0')}`;
+}
+
+/**
+ * Avanza exactamente 1 mes respetando el día ancla fijo.
+ */
+export function getNextFixedMonthDate(currentScheduledDateStr: string, diaAncla: number): string {
+  return advanceFixedMonthDate(currentScheduledDateStr, diaAncla, 1);
 }
 
 /**
@@ -105,6 +113,22 @@ export function getDaysDifference(targetDateStr: string, baseDateIso: string = g
   const targetUtc = Date.UTC(target.year, target.month - 1, target.day);
   const baseUtc = Date.UTC(base.year, base.month - 1, base.day);
   return Math.round((targetUtc - baseUtc) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * Versión segura de getDaysDifference: retorna null si alguna fecha es vacía o inválida
+ * en lugar de lanzar excepción y tumbar endpoints completos.
+ */
+export function safeGetDaysDifference(
+  targetDateStr: string | undefined | null,
+  baseDateIso: string = getTodayColombiaIso()
+): number | null {
+  if (!targetDateStr) return null;
+  try {
+    return getDaysDifference(targetDateStr, baseDateIso);
+  } catch {
+    return null;
+  }
 }
 
 /**

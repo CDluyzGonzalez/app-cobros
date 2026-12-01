@@ -1,50 +1,20 @@
 import React, { useState, useMemo } from 'react';
-import {
-  Search,
-  DollarSign,
-  UserX,
-  Clock,
-  ShieldAlert,
-} from 'lucide-react';
+import { Search } from 'lucide-react';
 import { Service } from '../types';
-import { StatusBadge } from '../components/common/StatusBadge';
-import { WhatsAppButton } from '../components/common/WhatsAppButton';
+import { CollectionGroupCard } from '../components/common/CollectionGroupCard';
+import { ClientCollectionGroup, groupServicesByContact } from '../utils/collections';
 import { getContactGroupKey } from '../utils/whatsapp';
-import { formatCOP, getDaysDiff } from '../utils/formatters';
+import { getDaysDiff } from '../utils/formatters';
 import { api } from '../services/api';
 import { useAuth } from '../context/useAuth';
+
+export type { ClientCollectionGroup };
 
 interface CollectionsPageProps {
   services: Service[];
   onRefresh: () => void;
   onOpenPaymentModal: (service: Service, servicesGroup?: Service[]) => void;
 }
-
-export interface ClientCollectionGroup {
-  key: string;
-  cliente_id?: string;
-  cliente_nombre: string;
-  cliente_telefono: string;
-  services: Service[];
-  totalValor: number;
-  minDiff: number;
-  earliestDate: string;
-  isCancelAlert: boolean;
-  isPendingPayment: boolean;
-  primaryStatus: Service['estado'];
-}
-
-const STATUS_PRIORITY: Record<string, number> = {
-  CANCELACION_PENDIENTE: 1,
-  VENCIDO: 2,
-  EN_ESPERA: 3,
-  PAGO_PENDIENTE: 4,
-  RECORDATORIO_ENVIADO: 5,
-  RENOVACION_PENDIENTE: 6,
-  POR_VENCER: 7,
-  ACTIVO: 8,
-  CANCELADO: 9,
-};
 
 type TabType = 'TODOS' | 'HOY' | 'POR_VENCER' | 'VENCIDOS' | 'EN_ESPERA' | 'CANCELACION';
 
@@ -124,9 +94,7 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
     setActionLoading(actionKey);
     try {
       if (user?.email === 'demo@appcobros.com') {
-        servicesList.forEach((s) => {
-          s.estado = 'EN_ESPERA';
-        });
+        alert('Modo demo: cambio a En Espera (24h) simulado.');
         onRefresh();
         return;
       }
@@ -134,8 +102,8 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
         await api.wait24hService(s.id, user?.nombre);
       }
       onRefresh();
-    } catch (e: any) {
-      alert('Error al poner en espera: ' + e.message);
+    } catch (err) {
+      alert('Error al poner en espera: ' + (err instanceof Error ? err.message : 'Error desconocido'));
     } finally {
       setActionLoading(null);
     }
@@ -181,50 +149,24 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
     }).sort((a, b) => (a.fecha_proximo_pago || '').localeCompare(b.fecha_proximo_pago || ''));
   }, [services, currentTab, searchTerm]);
 
-  // Agrupación de cobros por Cliente
-  const groupedCollections = useMemo(() => {
-    const groupsMap = new Map<string, ClientCollectionGroup>();
-
-    for (const s of filteredServices) {
-      const key = getContactGroupKey(s.cliente_id, s.cliente_telefono, s.cliente_nombre);
-
-      const sDiff = getDaysDiff(s.fecha_proximo_pago);
-      const existing = groupsMap.get(key);
-
-      if (existing) {
-        existing.services.push(s);
-        existing.totalValor += Number(s.valor) || 0;
-        if (sDiff < existing.minDiff) {
-          existing.minDiff = sDiff;
-          existing.earliestDate = s.fecha_proximo_pago;
-        }
-        if (s.estado === 'CANCELACION_PENDIENTE') existing.isCancelAlert = true;
-        if (s.estado === 'PAGO_PENDIENTE' || s.estado === 'EN_ESPERA') existing.isPendingPayment = true;
-
-        const currentPrio = STATUS_PRIORITY[existing.primaryStatus] ?? 99;
-        const newPrio = STATUS_PRIORITY[s.estado] ?? 99;
-        if (newPrio < currentPrio) {
-          existing.primaryStatus = s.estado;
-        }
-      } else {
-        groupsMap.set(key, {
-          key,
-          cliente_id: s.cliente_id,
-          cliente_nombre: s.cliente_nombre,
-          cliente_telefono: s.cliente_telefono,
-          services: [s],
-          totalValor: Number(s.valor) || 0,
-          minDiff: sDiff,
-          earliestDate: s.fecha_proximo_pago,
-          isCancelAlert: s.estado === 'CANCELACION_PENDIENTE',
-          isPendingPayment: s.estado === 'PAGO_PENDIENTE' || s.estado === 'EN_ESPERA',
-          primaryStatus: s.estado,
-        });
+  // Total de servicios pendientes (hoy o vencidos) por cliente para alertar si hay otros fuera de la pestaña actual
+  const totalPendingByContact = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of services) {
+      if (s.estado === 'CANCELADO') continue;
+      if (getDaysDiff(s.fecha_proximo_pago) <= 0) {
+        const key = getContactGroupKey(s.cliente_id, s.cliente_telefono, s.cliente_nombre);
+        counts.set(key, (counts.get(key) || 0) + 1);
       }
     }
+    return counts;
+  }, [services]);
 
-    return Array.from(groupsMap.values());
-  }, [filteredServices]);
+  // Agrupación de cobros por Cliente
+  const groupedCollections = useMemo(
+    () => groupServicesByContact(filteredServices),
+    [filteredServices]
+  );
 
   return (
     <div className="space-y-5 pb-24 md:pb-8">
@@ -291,170 +233,25 @@ export const CollectionsPage: React.FC<CollectionsPageProps> = ({
           </div>
         ) : (
           groupedCollections.map((group) => {
-            const hasMultiple = group.services.length > 1;
-            const diff = group.minDiff;
-            const isCancelAlert = group.isCancelAlert;
-            const isPendingPayment = group.isPendingPayment;
             const actionKey = group.services.map((s) => s.id).join('_');
             const isLoading = group.services.some((s) => actionLoading === s.id) || actionLoading === actionKey;
+            const totalPendingForClient = totalPendingByContact.get(group.key) || 0;
+            const pendingInGroup = group.services.filter((s) => getDaysDiff(s.fecha_proximo_pago) <= 0).length;
+            const otherPendingCount = Math.max(0, totalPendingForClient - pendingInGroup);
 
             return (
-              <div
+              <CollectionGroupCard
                 key={group.key}
-                className={`p-4 bg-slate-900 border rounded-3xl flex flex-col justify-between gap-3.5 transition-all shadow-md ${
-                  isCancelAlert
-                    ? 'border-red-700/80 bg-red-950/20 shadow-red-950/20'
-                    : isPendingPayment
-                    ? 'border-cyan-800/80 bg-cyan-950/20'
-                    : 'border-slate-800 hover:border-slate-700'
-                }`}
-              >
-                {/* Encabezado de la Tarjeta */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h4 className="text-sm font-bold text-white truncate">{group.cliente_nombre}</h4>
-                      {hasMultiple && (
-                        <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/80 border border-emerald-800/60 px-2 py-0.5 rounded-full">
-                          {group.services.length} plataformas
-                        </span>
-                      )}
-                    </div>
-
-                    {!hasMultiple && (
-                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                        <span className="text-xs font-semibold text-emerald-400">{group.services[0].plataforma}</span>
-                        {group.services[0].perfil && (
-                          <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded-md">
-                            Perfil: {group.services[0].perfil}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="mt-2 space-y-0.5 text-xs text-slate-400">
-                      <p>
-                        Vence:{' '}
-                        <span className="font-semibold text-slate-200">
-                          {group.earliestDate ? group.earliestDate.split('T')[0] : 'N/A'}
-                        </span>
-                      </p>
-                      {diff < 0 && (
-                        <p className="text-[11px] text-rose-400 font-semibold">
-                          ⚠️ Vencido hace {Math.abs(diff)} día{Math.abs(diff) > 1 ? 's' : ''}
-                        </p>
-                      )}
-                      {diff === 0 && (
-                        <p className="text-[11px] text-amber-400 font-semibold">
-                          🔔 Vence hoy
-                        </p>
-                      )}
-                      {diff > 0 && diff <= 5 && (
-                        <p className="text-[11px] text-cyan-400 font-medium">
-                          ⏳ Vence en {diff} día{diff > 1 ? 's' : ''}
-                        </p>
-                      )}
-                      {group.cliente_telefono ? (
-                        <p className="text-[11px] text-slate-400">📱 {group.cliente_telefono}</p>
-                      ) : (
-                        <p className="text-[11px] text-amber-400 font-medium">⚠️ Sin teléfono asignado</p>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="text-right shrink-0">
-                    <p className="text-sm font-bold text-white">{formatCOP(group.totalValor)}</p>
-                    <div className="mt-1">
-                      <StatusBadge status={group.primaryStatus} size="sm" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Desglose de plataformas si son 2 o más */}
-                {hasMultiple && (
-                  <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
-                    {group.services.map((srv) => (
-                      <div
-                        key={srv.id}
-                        className="flex items-center justify-between text-xs py-1 px-2.5 bg-slate-950/60 rounded-xl border border-slate-800/60"
-                      >
-                        <div className="flex items-center gap-1.5 truncate">
-                          <span className="font-semibold text-emerald-400">{srv.plataforma}</span>
-                          {srv.perfil && (
-                            <span className="text-[10px] text-slate-400 bg-slate-800 px-1.5 py-0.5 rounded-md truncate">
-                              Perfil: {srv.perfil}
-                            </span>
-                          )}
-                        </div>
-                        <span className="font-bold text-white text-xs shrink-0">
-                          {formatCOP(srv.valor)}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Avisos especiales */}
-                {isCancelAlert && (
-                  <div className="p-2.5 bg-red-950/80 border border-red-700/80 rounded-2xl text-xs text-red-200 flex items-center gap-2">
-                    <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
-                    <span>36h cumplidas sin pago. Listo para suspensión.</span>
-                  </div>
-                )}
-
-                {isPendingPayment && (
-                  <div className="p-2 bg-cyan-950/60 border border-cyan-800/50 rounded-2xl text-xs text-cyan-300 flex items-center gap-2">
-                    <Clock className="w-4 h-4 text-cyan-400 shrink-0" />
-                    <span>Cliente confirmó intención de pago.</span>
-                  </div>
-                )}
-
-                {/* LOS 4 BOTONES COMPLETOS DE ACCIÓN */}
-                <div className="pt-2 border-t border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {/* Botón 1: WhatsApp (#4ec481) */}
-                  <WhatsAppButton
-                    nombre={group.cliente_nombre}
-                    plataforma={group.services.map((s) => s.plataforma).join(', ')}
-                    fecha={group.earliestDate}
-                    valor={group.totalValor}
-                    telefono={group.cliente_telefono}
-                    clienteId={group.cliente_id}
-                    clientServices={group.services}
-                    type={diff < 0 ? 'reminder' : 'collection'}
-                    className="w-full py-2.5"
-                  />
-
-                  {/* Botón 2: Recordar 24h (#b996d2) */}
-                  <button
-                    onClick={() => handleWait24hGroup(group.services)}
-                    disabled={isLoading}
-                    style={{ backgroundColor: '#b996d2' }}
-                    className="w-full py-2.5 px-2 text-slate-950 hover:brightness-105 active:brightness-95 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer disabled:opacity-50"
-                    title="Cliente confirmó intención de pago, poner en espera 24h"
-                  >
-                    <Clock className="w-3.5 h-3.5" /> Recordar 24h
-                  </button>
-
-                  {/* Botón 3: Registrar Pago (#6bb6e8) */}
-                  <button
-                    onClick={() => onOpenPaymentModal(group.services[0], group.services)}
-                    style={{ backgroundColor: '#6bb6e8' }}
-                    className="w-full py-2.5 px-2 text-slate-950 hover:brightness-105 active:brightness-95 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer"
-                  >
-                    <DollarSign className="w-3.5 h-3.5" /> Registrar Pago
-                  </button>
-
-                  {/* Botón 4: No renueva (#6a0101) */}
-                  <button
-                    onClick={() => handleNoRenewGroup(group.services)}
-                    disabled={isLoading}
-                    style={{ backgroundColor: '#6a0101' }}
-                    className="w-full py-2.5 px-2 text-white hover:brightness-125 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-1 shadow-md cursor-pointer disabled:opacity-50"
-                  >
-                    <UserX className="w-3.5 h-3.5" /> No renueva
-                  </button>
-                </div>
-              </div>
+                group={group}
+                allServices={services}
+                otherPendingCount={otherPendingCount}
+                isLoading={isLoading}
+                showMissingPhoneWarning
+                showStatusBanners
+                onWait24h={() => handleWait24hGroup(group.services)}
+                onOpenPayment={() => onOpenPaymentModal(group.services[0], group.services)}
+                onNoRenew={() => handleNoRenewGroup(group.services)}
+              />
             );
           })
         )}

@@ -63,30 +63,41 @@ crudRouter.put('/clients/batch-phones', async (req: AuthenticatedRequest, res: R
     const now = new Date().toISOString();
     const actor = req.user!.nombre;
     const chunkSize = 450;
+    let updatedCount = 0;
 
     for (let i = 0; i < body.phones.length; i += chunkSize) {
       const chunk = body.phones.slice(i, i + chunkSize);
+      const refs = chunk.map((item) => db.collection('clientes').doc(item.id));
+      const existingDocs = await db.getAll(...refs);
       const batch = db.batch();
-      for (const item of chunk) {
-        const ref = db.collection('clientes').doc(item.id);
-        batch.update(ref, {
+      let batchOps = 0;
+
+      existingDocs.forEach((docSnap, idx) => {
+        if (!docSnap.exists) return;
+        const item = chunk[idx];
+        batch.update(docSnap.ref, {
           telefono: item.telefono,
           updated_at: now,
           updated_by: actor,
         });
+        batchOps++;
+      });
+
+      if (batchOps > 0) {
+        await batch.commit();
+        updatedCount += batchOps;
       }
-      await batch.commit();
     }
 
     await DatabaseService.logHistory(
       'CLIENTES',
       'BATCH',
       'ACTUALIZAR_TELEFONOS',
-      `Actualización masiva de ${body.phones.length} teléfono(s) de WhatsApp`,
+      `Actualización masiva de ${updatedCount} teléfono(s) de WhatsApp`,
       actor
     );
 
-    res.json({ success: true, updated: body.phones.length });
+    res.json({ success: true, updated: updatedCount });
   } catch (err) {
     console.error('Error actualizando teléfonos en lote:', err);
     res.status(500).json({ success: false, message: 'Error guardando teléfonos.' });
@@ -133,6 +144,19 @@ crudRouter.delete('/clients/:id', async (req: AuthenticatedRequest, res: Respons
     if (!id) {
       return res.status(400).json({ success: false, message: 'ID de cliente requerido.' });
     }
+
+    const linkedServices = await db
+      .collection('servicios')
+      .where('cliente_id', '==', id)
+      .get();
+    const activeLinked = linkedServices.docs.filter((d) => d.data().estado !== 'CANCELADO');
+    if (activeLinked.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `No se puede eliminar el cliente porque tiene ${activeLinked.length} servicio(s) activo(s). Cancela o elimina sus servicios primero.`,
+      });
+    }
+
     await db.collection('clientes').doc(id).delete();
     res.json({ success: true });
   } catch (err) {
@@ -227,6 +251,19 @@ crudRouter.delete('/accounts/:id', async (req: AuthenticatedRequest, res: Respon
     if (!id) {
       return res.status(400).json({ success: false, message: 'ID de cuenta no especificado.' });
     }
+
+    const linkedServices = await db
+      .collection('servicios')
+      .where('cuenta_id', '==', id)
+      .get();
+    const activeLinked = linkedServices.docs.filter((d) => d.data().estado !== 'CANCELADO');
+    if (activeLinked.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `No se puede eliminar la cuenta porque tiene ${activeLinked.length} servicio(s) activo(s) asignado(s).`,
+      });
+    }
+
     await db.collection('cuentas').doc(id).delete();
     res.json({ success: true, message: 'Cuenta eliminada correctamente' });
   } catch (err) {
@@ -251,6 +288,34 @@ crudRouter.post('/services', async (req: AuthenticatedRequest, res: Response) =>
     const body = parseBody(createServiceSchema, req.body, res);
     if (!body) return;
 
+    // Validar existencia del cliente y prevenir duplicado exacto activo
+    const clientSnap = await db.collection('clientes').doc(body.cliente_id).get();
+    if (!clientSnap.exists) {
+      return res.status(404).json({ success: false, message: 'El cliente especificado no existe.' });
+    }
+
+    const targetPlat = body.plataforma || 'Netflix';
+    const targetPerfil = (body.perfil || '').trim().toLowerCase();
+    const existingClientServices = await db
+      .collection('servicios')
+      .where('cliente_id', '==', body.cliente_id)
+      .get();
+
+    const duplicate = existingClientServices.docs.find((d) => {
+      const s = d.data();
+      if (s.estado === 'CANCELADO') return false;
+      const samePlat = isSamePlatform(String(s.plataforma || ''), targetPlat);
+      const samePerfil = String(s.perfil || '').trim().toLowerCase() === targetPerfil;
+      return samePlat && samePerfil;
+    });
+
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `El cliente ya tiene un servicio activo de ${targetPlat}${body.perfil ? ` (${body.perfil})` : ''}. Si deseas otro perfil, especifica un nombre de perfil distinto.`,
+      });
+    }
+
     const chosenDateStr = body.fecha_proximo_pago || getTodayColombiaIso();
     const diaAncla = Number(chosenDateStr.split('-')[2]) || 1;
     const now = new Date().toISOString();
@@ -261,7 +326,6 @@ crudRouter.post('/services', async (req: AuthenticatedRequest, res: Response) =>
     let targetCuentaId = body.cuenta_id || '';
     if (!targetCuentaId && body.correo_cuenta) {
       const cleanCorreo = body.correo_cuenta.toLowerCase().trim();
-      const targetPlat = body.plataforma || 'Netflix';
       const accounts = await DatabaseService.getAccounts();
       const matched = accounts.find(
         (a) => (a.correo_cuenta || '').toLowerCase().trim() === cleanCorreo && isSamePlatform(a.plataforma, targetPlat)
@@ -275,7 +339,6 @@ crudRouter.post('/services', async (req: AuthenticatedRequest, res: Response) =>
           correo_cuenta: cleanCorreo,
           password_encrypted: '',
           perfiles_totales: 5,
-          cupos_ocupados: 1,
           costo_mensual: 0,
           dia_pago_plataforma: '1',
           estado: 'ACTIVA',
@@ -291,7 +354,7 @@ crudRouter.post('/services', async (req: AuthenticatedRequest, res: Response) =>
       cliente_id: body.cliente_id,
       cuenta_id: targetCuentaId,
       correo_cuenta: body.correo_cuenta,
-      plataforma: body.plataforma || 'Netflix',
+      plataforma: targetPlat,
       perfil: body.perfil,
       pin: '',
       pin_encrypted: encryptedPin,
@@ -332,8 +395,10 @@ crudRouter.put('/services/:id', async (req: AuthenticatedRequest, res: Response)
       return res.status(404).json({ success: false, message: 'Servicio no encontrado.' });
     }
 
+    const existingSrv = snap.data() || {};
     const now = new Date().toISOString();
     const updateData: Record<string, unknown> = {
+      version: (Number(existingSrv.version) || 1) + 1,
       updated_at: now,
       updated_by: req.user!.nombre,
     };
@@ -348,9 +413,21 @@ crudRouter.put('/services/:id', async (req: AuthenticatedRequest, res: Response)
     if (body.notas !== undefined) updateData.notas = body.notas;
     if (body.plataforma !== undefined) updateData.plataforma = body.plataforma;
 
+    if (body.dia_ancla !== undefined) {
+      updateData.dia_ancla = body.dia_ancla;
+    }
+
     if (body.fecha_proximo_pago) {
       updateData.fecha_proximo_pago = body.fecha_proximo_pago;
-      updateData.dia_ancla = Number(body.fecha_proximo_pago.split('-')[2]) || 1;
+      if (body.dia_ancla === undefined) {
+        const [y, m, d] = body.fecha_proximo_pago.split('-').map(Number);
+        const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const prevAnchor = Number(existingSrv.dia_ancla) || d || 1;
+        // Preservar día ancla original (ej. 31) si la fecha editada es el último día de un mes corto (ej. 28 feb)
+        if (!(prevAnchor > daysInMonth && d === daysInMonth)) {
+          updateData.dia_ancla = d || 1;
+        }
+      }
     }
 
     if (body.pin !== undefined || body.pin_encrypted !== undefined) {
@@ -446,6 +523,9 @@ crudRouter.post('/billing/:id/pay', async (req: AuthenticatedRequest, res: Respo
       }
 
       const pay = payDoc.data() as PlatformPayment;
+      if (pay.estado === 'PAGADO') {
+        throw new Error('ALREADY_PAID');
+      }
 
       tx.update(payRef, {
         estado: 'PAGADO',
@@ -480,6 +560,9 @@ crudRouter.post('/billing/:id/pay', async (req: AuthenticatedRequest, res: Respo
     if (err instanceof Error && err.message === 'NOT_FOUND') {
       return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
     }
+    if (err instanceof Error && err.message === 'ALREADY_PAID') {
+      return res.status(409).json({ success: false, message: 'Esta factura ya fue marcada como pagada.' });
+    }
     console.error('Error registrando pago de plataforma:', err);
     res.status(500).json({ success: false, message: 'Error registrando pago de plataforma.' });
   }
@@ -492,41 +575,57 @@ crudRouter.post('/billing/:id/undo-pay', async (req: AuthenticatedRequest, res: 
       return res.status(400).json({ success: false, message: 'ID de factura requerido.' });
     }
 
-    const payRef = db.collection('pagos_plataformas').doc(id);
-    const payDoc = await payRef.get();
-    if (!payDoc.exists) {
-      return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
-    }
+    await db.runTransaction(async (tx) => {
+      const payRef = db.collection('pagos_plataformas').doc(id);
+      const payDoc = await tx.get(payRef);
+      if (!payDoc.exists) {
+        throw new Error('NOT_FOUND');
+      }
 
-    const pay = payDoc.data() as PlatformPayment;
-    const batch = db.batch();
+      const pay = payDoc.data() as PlatformPayment;
+      if (pay.estado !== 'PAGADO') {
+        throw new Error('NOT_PAID');
+      }
 
-    batch.update(payRef, {
-      estado: 'PENDIENTE',
-      fecha_pago_real: '',
-      updated_at: new Date().toISOString(),
+      const currentLimit = pay.fecha_limite || '';
+      let nextDocsToDelete: FirebaseFirestore.DocumentReference[] = [];
+      if (currentLimit) {
+        const diaAncla = Number(currentLimit.split('-')[2]) || 1;
+        const nextLimit = getNextFixedMonthDate(currentLimit, diaAncla);
+
+        let query: FirebaseFirestore.Query = db
+          .collection('pagos_plataformas')
+          .where('concepto', '==', pay.concepto)
+          .where('fecha_limite', '==', nextLimit)
+          .where('estado', '==', 'PENDIENTE');
+
+        if (pay.cuenta_id) {
+          query = query.where('cuenta_id', '==', pay.cuenta_id);
+        }
+
+        const nextSnap = await tx.get(query);
+        nextDocsToDelete = nextSnap.docs.map((doc) => doc.ref);
+      }
+
+      tx.update(payRef, {
+        estado: 'PENDIENTE',
+        fecha_pago_real: '',
+        updated_at: new Date().toISOString(),
+      });
+
+      for (const ref of nextDocsToDelete) {
+        tx.delete(ref);
+      }
     });
 
-    const currentLimit = pay.fecha_limite || '';
-    if (currentLimit) {
-      const diaAncla = Number(currentLimit.split('-')[2]) || 1;
-      const nextLimit = getNextFixedMonthDate(currentLimit, diaAncla);
-
-      const nextSnap = await db
-        .collection('pagos_plataformas')
-        .where('concepto', '==', pay.concepto)
-        .where('fecha_limite', '==', nextLimit)
-        .where('estado', '==', 'PENDIENTE')
-        .get();
-
-      for (const doc of nextSnap.docs) {
-        batch.delete(doc.ref);
-      }
-    }
-
-    await batch.commit();
     res.json({ success: true, message: 'Pago revertido a Pendiente exitosamente' });
   } catch (err) {
+    if (err instanceof Error && err.message === 'NOT_FOUND') {
+      return res.status(404).json({ success: false, message: 'Pago no encontrado.' });
+    }
+    if (err instanceof Error && err.message === 'NOT_PAID') {
+      return res.status(409).json({ success: false, message: 'Esta factura no está en estado PAGADO.' });
+    }
     console.error('Error revirtiendo pago:', err);
     res.status(500).json({ success: false, message: 'Error revirtiendo pago.' });
   }
